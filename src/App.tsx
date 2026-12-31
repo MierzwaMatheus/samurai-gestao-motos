@@ -1,3 +1,5 @@
+import { useEffect } from "react";
+import { consumirDestino } from "@/infrastructure/auth/destinoLogin";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import NotFound from "@/pages/NotFound";
@@ -38,6 +40,14 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+function DepoisDoLogin() {
+  const [, setLocation] = useLocation();
+  useEffect(() => {
+    setLocation(consumirDestino(), { replace: true });
+  }, [setLocation]);
+  return null;
+}
+
 function Router() {
   const { user, loading } = useAuth();
   const [location] = useLocation();
@@ -55,9 +65,9 @@ function Router() {
     return <Login />;
   }
 
-  // Redireciona para home se autenticado e estiver na página de login
-  if (user && location === "/login") {
-    return <Cadastro />;
+  // Acabou de entrar: abre a página pedida antes do login (ou o início)
+  if (user && (location === "/login" || location === "/callback")) {
+    return <DepoisDoLogin />;
   }
 
   return (

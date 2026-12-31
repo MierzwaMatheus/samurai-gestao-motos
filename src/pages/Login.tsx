@@ -1,39 +1,24 @@
-import { useState } from 'react';
-import { useAuth } from '@/contexts/AuthContext';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Card } from '@/components/ui/card';
-import { toast } from 'sonner';
-import { Loader2 } from 'lucide-react';
+import { useState } from "react";
+import { useGateKey } from "@gatekey/react";
+import { useAuth } from "@/contexts/AuthContext";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { toast } from "sonner";
+import { Loader2 } from "lucide-react";
 
 export default function Login() {
-  const { signIn } = useAuth();
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [loading, setLoading] = useState(false);
+  const { signIn, signOut, erro } = useAuth();
+  // Entrou no GateKey, mas o Samurai recusou: precisa sair para trocar de conta.
+  const { isAuthenticated: contaRecusada } = useGateKey();
+  const [enviando, setEnviando] = useState(false);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    
-    if (!email || !password) {
-      toast.error('Preencha todos os campos');
-      return;
-    }
-
-    setLoading(true);
-
+  const executar = async (acao: () => Promise<void>) => {
+    setEnviando(true);
     try {
-      const { error } = await signIn(email, password);
-      if (error) {
-        toast.error(error.message || 'Erro ao fazer login');
-      } else {
-        toast.success('Login realizado com sucesso!');
-      }
-    } catch (err) {
-      toast.error('Erro inesperado. Tente novamente.');
-    } finally {
-      setLoading(false);
+      await acao();
+    } catch {
+      toast.error("Não foi possível abrir o login. Tente novamente.");
+      setEnviando(false);
     }
   };
 
@@ -49,56 +34,21 @@ export default function Login() {
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-6">
-          <div className="space-y-2">
-            <Label htmlFor="email" className="text-xs uppercase tracking-widest">
-              Email
-            </Label>
-            <Input
-              id="email"
-              type="email"
-              placeholder="seu@email.com"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="bg-card border-foreground/10"
-              disabled={loading}
-              required
-            />
-          </div>
+        {erro && (
+          <p role="alert" className="mb-6 text-center text-sm text-red-500">
+            {erro}
+          </p>
+        )}
 
-          <div className="space-y-2">
-            <Label htmlFor="password" className="text-xs uppercase tracking-widest">
-              Senha
-            </Label>
-            <Input
-              id="password"
-              type="password"
-              placeholder="••••••••"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="bg-card border-foreground/10"
-              disabled={loading}
-              required
-            />
-          </div>
-
-          <Button
-            type="submit"
-            className="w-full btn-samurai"
-            disabled={loading}
-          >
-            {loading ? (
-              <>
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                Entrando...
-              </>
-            ) : (
-              'Entrar'
-            )}
-          </Button>
-        </form>
+        <Button
+          className="w-full btn-samurai"
+          disabled={enviando}
+          onClick={() => executar(contaRecusada ? signOut : signIn)}
+        >
+          {enviando && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+          {contaRecusada ? "Entrar com outra conta" : "Entrar"}
+        </Button>
       </Card>
     </div>
   );
 }
-

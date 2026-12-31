@@ -1,8 +1,31 @@
 import { createRoot } from "react-dom/client";
+import {
+  createSessionStorageRefreshStore,
+  GateKeyProvider,
+} from "@gatekey/react";
 import App from "./App";
+import {
+  GATEKEY_CLIENT_ID,
+  GATEKEY_ISSUER,
+} from "./infrastructure/auth/gatekey";
+import { guardarDestino } from "./infrastructure/auth/destinoLogin";
 import "./index.css";
 
-createRoot(document.getElementById("root")!).render(<App />);
+const refreshStorage = createSessionStorageRefreshStore("samurai:rt");
+guardarDestino(window.location.pathname);
+
+createRoot(document.getElementById("root")!).render(
+  <GateKeyProvider
+    issuer={GATEKEY_ISSUER}
+    clientId={GATEKEY_CLIENT_ID}
+    redirectUri={`${window.location.origin}/callback`}
+    postLogoutRedirectUri={`${window.location.origin}/`}
+    scopes={["openid", "profile", "email", "offline_access"]}
+    refreshStorage={refreshStorage}
+  >
+    <App />
+  </GateKeyProvider>
+);
 
 /**
  * Registro do Service Worker — issue #13, ciclo 4.

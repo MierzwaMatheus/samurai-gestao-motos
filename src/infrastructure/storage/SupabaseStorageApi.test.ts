@@ -5,24 +5,22 @@ import { _clearUrlCache } from "@/infrastructure/storage/urlCache";
 import { _clearEspacoBucketCache } from "@/infrastructure/storage/espacoBucketCache";
 
 // Mock do cliente Supabase: precisamos controlar o retorno de
-// `auth.getUser` (para passar pela checagem de autenticação) e do
 // `storage.from("fotos")` (para observar os argumentos de `upload` e
 // `createSignedUrl`).
 vi.mock("@/infrastructure/supabase/client", () => {
   const from = vi.fn();
   const invoke = vi.fn();
-  const getUser = vi.fn().mockResolvedValue({
-    data: { user: { id: "user-test" } },
-    error: null,
-  });
   return {
     supabase: {
-      auth: { getUser },
       storage: { from },
       functions: { invoke },
     },
   };
 });
+
+vi.mock("@/infrastructure/auth/sessaoSupabase", () => ({
+  obterUsuarioId: vi.fn(async () => "user-test"),
+}));
 
 // Mock do módulo `imageVariants`: `gerarVariantes` depende de
 // Canvas/`createImageBitmap` (indisponíveis em jsdom). Substituímos por
@@ -46,6 +44,7 @@ vi.mock("@/infrastructure/storage/imageVariants", async () => {
 
 // Importações após o mock para garantir que o módulo mockado seja usado.
 import { supabase } from "@/infrastructure/supabase/client";
+import { obterUsuarioId } from "@/infrastructure/auth/sessaoSupabase";
 import { gerarVariantes } from "@/infrastructure/storage/imageVariants";
 
 const mockedFrom = vi.mocked(supabase.storage.from);
@@ -127,10 +126,7 @@ describe("SupabaseStorageApi.uploadFoto", () => {
 
   it("lança erro quando não há usuário autenticado", async () => {
     const { api } = buildBucket();
-    vi.mocked(supabase.auth.getUser).mockResolvedValueOnce({
-      data: { user: null },
-      error: null,
-    } as never);
+    vi.mocked(obterUsuarioId).mockResolvedValueOnce(null);
 
     await expect(
       api.uploadFoto(buildFile(), "entrada-1", "moto")
@@ -707,10 +703,7 @@ describe("SupabaseStorageApi.uploadFoto — pipeline de 2 variantes (moto/status
 
   it("lança erro de autenticação antes de gerar variantes ou fazer upload", async () => {
     const { api, upload } = buildBucket();
-    vi.mocked(supabase.auth.getUser).mockResolvedValueOnce({
-      data: { user: null },
-      error: null,
-    } as never);
+    vi.mocked(obterUsuarioId).mockResolvedValueOnce(null);
 
     const mod = await import("@/infrastructure/storage/imageVariants");
     const spy = vi.spyOn(mod, "gerarVariantes");

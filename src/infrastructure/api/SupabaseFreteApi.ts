@@ -1,5 +1,5 @@
 import { FreteApi } from "@/domain/interfaces/FreteApi";
-import { supabase } from "@/infrastructure/supabase/client";
+import { obterTokenSupabase } from "@/infrastructure/auth/sessaoSupabase";
 
 /**
  * Implementação concreta do serviço de frete usando Supabase Edge Function
@@ -33,10 +33,7 @@ export class SupabaseFreteApi implements FreteApi {
     // mas funciona perfeitamente com valores padrão se não houver
     try {
       // Tenta primeiro com JWT se disponível (para buscar configurações do usuário)
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      const authToken = session?.access_token;
+      const authToken = await obterTokenSupabase();
 
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
