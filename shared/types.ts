@@ -279,11 +279,23 @@ export interface Usuario {
   criadoPor?: string;
 }
 
-export interface CriarUsuarioInput {
+export interface ConvidarUsuarioInput {
   email: string;
-  senha: string;
   nome: string;
-  permissao?: PermissaoUsuario;
+  permissao: PermissaoUsuario;
+}
+
+export type ResultadoConvite =
+  | { tipo: "liberado" }
+  | { tipo: "convite"; link: string | null; emailEnviado: boolean };
+
+/** Convite não aceito, ou acesso liberado de quem ainda não entrou. */
+export interface AcessoPendente {
+  id: string;
+  tipo: "convite" | "liberado";
+  email: string;
+  nome: string;
+  permissao: PermissaoUsuario;
 }
 
 export interface AtualizarUsuarioInput {

@@ -6,6 +6,7 @@ import {
   TipoFoto,
 } from "@/domain/interfaces/StorageApi";
 import { supabase } from "@/infrastructure/supabase/client";
+import { obterUsuarioId } from "@/infrastructure/auth/sessaoSupabase";
 import {
   obterSignedUrl as obterSignedUrlCacheada,
   obterPublicUrl as obterPublicUrlCacheada,
@@ -38,10 +39,8 @@ export class SupabaseStorageApi implements StorageApi {
     tipo: "moto" | "status" | "documento"
   ): Promise<UploadFotoResult> {
     // Obtém o usuário atual
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (!user) {
+    const usuarioId = await obterUsuarioId();
+    if (!usuarioId) {
       throw new Error("Usuário não autenticado");
     }
 
@@ -65,7 +64,7 @@ export class SupabaseStorageApi implements StorageApi {
     // Windows, espaços, acentos, etc. — alguns backends rejeitam com
     // HTTP 400 sem mensagem clara).
     const safeName = sanitizeFilename(file.name);
-    const basePath = `${user.id}/${entradaId}/${tipo}/${timestamp}-${safeName}`;
+    const basePath = `${usuarioId}/${entradaId}/${tipo}/${timestamp}-${safeName}`;
 
     // Documento (CNH/CRLV): upload único, mantém legibilidade do scan.
     if (tipo === "documento") {

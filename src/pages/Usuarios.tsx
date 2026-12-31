@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useGateKey } from "@gatekey/react";
 import Header from "@/components/Header";
 import BottomNav from "@/components/BottomNav";
 import { Button } from "@/components/ui/button";
@@ -42,10 +43,15 @@ import {
   UserX,
 } from "lucide-react";
 import { toast } from "sonner";
-import { Usuario, CriarUsuarioInput, AtualizarUsuarioInput } from "@shared/types";
+import {
+  Usuario,
+  AcessoPendente,
+  AtualizarUsuarioInput,
+  ConvidarUsuarioInput,
+} from "@shared/types";
 import { SupabaseUsuarioRepository } from "@/infrastructure/repositories/SupabaseUsuarioRepository";
-import { SupabaseUsuarioApi } from "@/infrastructure/api/SupabaseUsuarioApi";
-import { CriarUsuarioUseCase } from "@/domain/usecases/CriarUsuarioUseCase";
+import { GateKeyUsuarioApi } from "@/infrastructure/api/GateKeyUsuarioApi";
+import { ConvidarUsuarioUseCase } from "@/domain/usecases/ConvidarUsuarioUseCase";
 import { useUsuarios } from "@/hooks/useUsuarios";
 import { useAuth } from "@/contexts/AuthContext";
 import { Badge } from "@/components/ui/badge";
@@ -55,13 +61,17 @@ export default function Usuarios() {
   
   // Inicialização das dependências seguindo DIP
   const usuarioRepo = useMemo(() => new SupabaseUsuarioRepository(), []);
-  const usuarioApi = useMemo(() => new SupabaseUsuarioApi(), []);
-  const criarUsuarioUseCase = useMemo(
-    () => new CriarUsuarioUseCase(usuarioApi),
+  const { getAccessToken } = useGateKey();
+  const usuarioApi = useMemo(
+    () => new GateKeyUsuarioApi(() => getAccessToken()),
+    [getAccessToken]
+  );
+  const convidarUsuarioUseCase = useMemo(
+    () => new ConvidarUsuarioUseCase(usuarioApi),
     [usuarioApi]
   );
   
-  const { usuarios, loading, recarregar, atualizarUsuario, deletarUsuario } = useUsuarios(usuarioRepo);
+  const { usuarios, loading, atualizarUsuario, deletarUsuario } = useUsuarios(usuarioRepo);
   
   const [busca, setBusca] = useState("");
   const [mostrarDialogCriar, setMostrarDialogCriar] = useState(false);
@@ -72,9 +82,8 @@ export default function Usuarios() {
   const [salvando, setSalvando] = useState(false);
   const [deletando, setDeletando] = useState(false);
 
-  const [formDataCriar, setFormDataCriar] = useState<CriarUsuarioInput>({
+  const [formDataCriar, setFormDataCriar] = useState<ConvidarUsuarioInput>({
     email: "",
-    senha: "",
     nome: "",
     permissao: "usuario",
   });
@@ -100,6 +109,30 @@ export default function Usuarios() {
   const usuarioAtual = usuarios.find((u) => u.id === currentUser?.id);
   const isAdmin = usuarioAtual?.permissao === "admin";
   
+  const [acessos, setAcessos] = useState<AcessoPendente[]>([]);
+  const [conviteCriado, setConviteCriado] = useState<{
+    email: string;
+    link: string | null;
+    emailEnviado: boolean;
+  } | null>(null);
+
+  const recarregarAcessos = useCallback(async () => {
+    try {
+      setAcessos(await usuarioApi.listarAcessos());
+    } catch {
+      toast.error("Não foi possível carregar os convites");
+    }
+  }, [usuarioApi]);
+
+  useEffect(() => {
+    if (isAdmin) void recarregarAcessos();
+  }, [isAdmin, recarregarAcessos]);
+
+  // Quem já entrou aparece na lista principal
+  const pendentes = acessos.filter(
+    (a) => !usuarios.some((u) => u.email.toLowerCase() === a.email.toLowerCase())
+  );
+
   // Se ainda está carregando, não mostra nada ainda
   if (loading && usuarios.length === 0) {
     return (
@@ -121,7 +154,6 @@ export default function Usuarios() {
   const handleAbrirDialogCriar = () => {
     setFormDataCriar({
       email: "",
-      senha: "",
       nome: "",
       permissao: "usuario",
     });
@@ -132,26 +164,34 @@ export default function Usuarios() {
     setMostrarDialogCriar(false);
     setFormDataCriar({
       email: "",
-      senha: "",
       nome: "",
       permissao: "usuario",
     });
   };
 
   const handleCriarUsuario = async () => {
-    if (!formDataCriar.email || !formDataCriar.senha || !formDataCriar.nome) {
+    if (!formDataCriar.email || !formDataCriar.nome) {
       toast.error("Preencha todos os campos obrigatórios");
+      return;
+    }
+    const email = formDataCriar.email.trim().toLowerCase();
+    if (usuarios.some((u) => u.email.toLowerCase() === email)) {
+      toast.error("Esse email já está na lista. Use Editar para mudar o acesso.");
       return;
     }
 
     setSalvando(true);
     try {
-      await criarUsuarioUseCase.execute(formDataCriar);
-      toast.success("Usuário criado com sucesso!");
+      const resultado = await convidarUsuarioUseCase.execute(formDataCriar);
       handleFecharDialogCriar();
-      await recarregar();
+      if (resultado.tipo === "convite") {
+        setConviteCriado({ email, ...resultado });
+      } else {
+        toast.success("Acesso liberado! A pessoa entra com a senha que já usa no GateKey.");
+      }
+      await recarregarAcessos();
     } catch (error) {
-      const mensagem = error instanceof Error ? error.message : "Erro ao criar usuário";
+      const mensagem = error instanceof Error ? error.message : "Erro ao convidar usuário";
       toast.error(mensagem);
     } finally {
       setSalvando(false);
@@ -185,8 +225,24 @@ export default function Usuarios() {
       return;
     }
 
+    const permissao = formDataEditar.permissao ?? usuarioEditando.permissao;
+    const ativo = formDataEditar.ativo ?? usuarioEditando.ativo;
+    const mudouAcesso =
+      permissao !== usuarioEditando.permissao || ativo !== usuarioEditando.ativo;
+    if (mudouAcesso && usuarioEditando.id === currentUser?.id) {
+      toast.error("Você não pode mudar o acesso da sua própria conta");
+      return;
+    }
+
     setSalvando(true);
     try {
+      if (mudouAcesso) {
+        await usuarioApi.definirAcesso(
+          usuarioEditando.email,
+          formDataEditar.nome,
+          ativo ? permissao : null
+        );
+      }
       await atualizarUsuario(usuarioEditando.id, formDataEditar);
       toast.success("Usuário atualizado com sucesso!");
       handleFecharDialogEditar();
@@ -210,9 +266,18 @@ export default function Usuarios() {
 
   const handleDeletarUsuario = async () => {
     if (!usuarioParaDeletar) return;
+    if (usuarioParaDeletar.id === currentUser?.id) {
+      toast.error("Você não pode excluir a sua própria conta");
+      return;
+    }
 
     setDeletando(true);
     try {
+      await usuarioApi.definirAcesso(
+        usuarioParaDeletar.email,
+        usuarioParaDeletar.nome,
+        null
+      );
       await deletarUsuario(usuarioParaDeletar.id);
       toast.success("Usuário deletado com sucesso!");
       handleFecharDialogDeletar();
@@ -221,6 +286,28 @@ export default function Usuarios() {
       toast.error(mensagem);
     } finally {
       setDeletando(false);
+    }
+  };
+
+  const handleCancelarPendente = async (pendente: AcessoPendente) => {
+    setSalvando(true);
+    try {
+      await usuarioApi.cancelarPendente(pendente);
+      toast.success(pendente.tipo === "convite" ? "Convite cancelado" : "Acesso removido");
+      await recarregarAcessos();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Erro ao cancelar");
+    } finally {
+      setSalvando(false);
+    }
+  };
+
+  const handleCopiarLink = async (link: string) => {
+    try {
+      await navigator.clipboard.writeText(link);
+      toast.success("Link copiado");
+    } catch {
+      toast.error("Não foi possível copiar. Selecione o link e copie.");
     }
   };
 
@@ -380,16 +467,90 @@ export default function Usuarios() {
               ))}
             </div>
           )}
+
+          {/* Convites e acessos de quem ainda não entrou */}
+          {pendentes.length > 0 && (
+            <section className="space-y-3">
+              <h2 className="font-serif text-lg text-foreground">
+                Aguardando o primeiro acesso
+              </h2>
+              {pendentes.map((pendente) => (
+                <Card key={pendente.id} className="bg-card border-foreground/10 p-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                    <div className="flex-1 min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="font-semibold text-foreground text-sm sm:text-base truncate">
+                          {pendente.nome}
+                        </h3>
+                        <Badge
+                          variant={pendente.permissao === "admin" ? "default" : "secondary"}
+                          className="text-xs shrink-0"
+                        >
+                          {pendente.permissao === "admin" ? "Admin" : "Usuário"}
+                        </Badge>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-xs sm:text-sm text-foreground/60">
+                        <Mail size={12} className="shrink-0" />
+                        <span className="truncate">{pendente.email}</span>
+                      </div>
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={salvando}
+                      onClick={() => handleCancelarPendente(pendente)}
+                      className="h-9 text-xs text-red-500 hover:text-red-600 border-red-200 hover:border-red-300"
+                    >
+                      {pendente.tipo === "convite" ? "Cancelar convite" : "Remover acesso"}
+                    </Button>
+                  </div>
+                </Card>
+              ))}
+            </section>
+          )}
         </div>
       </main>
+
+      {/* Convite criado */}
+      <Dialog
+        open={conviteCriado !== null}
+        onOpenChange={(aberto) => !aberto && setConviteCriado(null)}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Convite criado</DialogTitle>
+            <DialogDescription>
+              {conviteCriado?.emailEnviado
+                ? `Enviamos o convite para ${conviteCriado.email}.`
+                : `O email para ${conviteCriado?.email} não saiu. Mande o link abaixo para a pessoa.`}
+            </DialogDescription>
+          </DialogHeader>
+          {conviteCriado?.link && (
+            <div className="flex gap-2">
+              <Input
+                readOnly
+                aria-label="Link do convite"
+                value={conviteCriado.link}
+                className="bg-card border-foreground/10 h-11"
+              />
+              <Button
+                className="btn-samurai h-11"
+                onClick={() => handleCopiarLink(conviteCriado.link!)}
+              >
+                Copiar
+              </Button>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
 
       {/* Dialog Criar Usuário */}
       <Dialog open={mostrarDialogCriar} onOpenChange={setMostrarDialogCriar}>
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>Criar Novo Usuário</DialogTitle>
+            <DialogTitle>Convidar Usuário</DialogTitle>
             <DialogDescription>
-              Preencha os dados para criar um novo usuário no sistema.
+              A pessoa recebe um convite por email e cria a própria senha.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
@@ -415,19 +576,6 @@ export default function Usuarios() {
                   setFormDataCriar({ ...formDataCriar, email: e.target.value })
                 }
                 placeholder="usuario@exemplo.com"
-                className="bg-card border-foreground/10 h-11"
-              />
-            </div>
-            <div>
-              <Label htmlFor="senha-criar">Senha *</Label>
-              <Input
-                id="senha-criar"
-                type="password"
-                value={formDataCriar.senha}
-                onChange={(e) =>
-                  setFormDataCriar({ ...formDataCriar, senha: e.target.value })
-                }
-                placeholder="Mínimo 6 caracteres"
                 className="bg-card border-foreground/10 h-11"
               />
             </div>
@@ -465,10 +613,10 @@ export default function Usuarios() {
                 {salvando ? (
                   <>
                     <Loader2 className="mr-2 h-4 w-4 animate-spin shrink-0" />
-                    <span className="truncate">Criando...</span>
+                    <span className="truncate">Enviando...</span>
                   </>
                 ) : (
-                  "Criar"
+                  "Enviar convite"
                 )}
               </Button>
             </div>

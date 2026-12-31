@@ -1,4 +1,5 @@
 import { supabase } from "@/infrastructure/supabase/client";
+import { obterUsuarioId } from "@/infrastructure/auth/sessaoSupabase";
 import { HistoricoRepository } from "@/domain/interfaces/HistoricoRepository";
 
 export class SupabaseHistoricoRepository implements HistoricoRepository {
@@ -8,10 +9,7 @@ export class SupabaseHistoricoRepository implements HistoricoRepository {
     acao: string;
     detalhes?: Record<string, any>;
   }): Promise<void> {
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    const userId = user?.id || null;
+    const userId = await obterUsuarioId();
 
     const { error } = await supabase.from("historico_atividades").insert({
       entidade_tipo: params.entidadeTipo,

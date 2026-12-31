@@ -121,3 +121,6 @@ deno.lock
 # Supabase local artifacts
 supabase/.branches/
 supabase/.temp/
+
+# SDK do GateKey (ainda não está num registro npm)
+!vendor/*.tgz
