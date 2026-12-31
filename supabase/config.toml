@@ -52,3 +52,7 @@ enable_confirmations = false
 [functions.calcular-frete]
 verify_jwt = false
 
+
+# Recebe o token do GateKey (não o do Supabase) e valida por conta própria.
+[functions.entrar-gatekey]
+verify_jwt = false
