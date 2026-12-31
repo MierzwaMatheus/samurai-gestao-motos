@@ -42,6 +42,7 @@ const estado = () => screen.getByTestId("estado").textContent;
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
+  sessionStorage.clear();
   Object.assign(gk, { status: "unauthenticated", user: null, error: null });
 });
 
@@ -94,6 +95,23 @@ describe("AuthContext — login pelo GateKey", () => {
     rerender(tela());
     await waitFor(() => expect(estado()).toBe("fora"));
     expect(sessao.limparSessao).toHaveBeenCalled();
+  });
+
+  it("renovação perdida: tenta entrar sozinho uma vez, sem pedir senha", async () => {
+    const perdida = Object.assign(new Error("Sua sessão expirou."), {
+      code: "refresh_failed",
+    });
+    Object.assign(gk, { error: perdida });
+    const { unmount } = render(tela());
+    expect(estado()).toBe("carregando");
+    await waitFor(() =>
+      expect(gk.login).toHaveBeenCalledWith({ extraParams: { prompt: "none" } })
+    );
+    unmount();
+    // Voltou e falhou de novo: mostra a tela de entrada, sem ficar em círculo.
+    render(tela());
+    await waitFor(() => expect(estado()).toBe("Sua sessão expirou."));
+    expect(gk.login).toHaveBeenCalledOnce();
   });
 
   it("sair limpa a sessão e sai do GateKey", async () => {

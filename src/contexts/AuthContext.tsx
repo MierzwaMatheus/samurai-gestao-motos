@@ -8,6 +8,7 @@ import {
   ReactNode,
 } from "react";
 import { useGateKey } from "@gatekey/react";
+import { guardarDestino } from "@/infrastructure/auth/destinoLogin";
 import {
   definirFonteGateKey,
   limparSessao,
@@ -37,6 +38,14 @@ function apagarSessaoAntiga() {
   }
 }
 
+const CHAVE_RETOMADA = "samurai:retomada";
+
+/** Uma tentativa por minuto, para nunca ficar indo e voltando do GateKey. */
+function podeRetomar(): boolean {
+  const ultima = Number(sessionStorage.getItem(CHAVE_RETOMADA) ?? 0);
+  return navigator.onLine && Date.now() - ultima > 60_000;
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const {
     status,
@@ -52,7 +61,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [usuarioId, setUsuarioId] = useState<string | null>(null);
   const [erro, setErro] = useState<string | null>(null);
 
+  const [retomando, setRetomando] = useState(false);
+
   useEffect(apagarSessaoAntiga, []);
+
+  // Recarregar a página no meio de uma renovação perde o token novo, e o GateKey
+  // encerra a renovação. A sessão de lá continua: entra de novo sem pedir senha.
+  const renovacaoPerdida =
+    status === "unauthenticated" &&
+    (erroGateKey as { code?: string } | null)?.code === "refresh_failed";
+
+  useEffect(() => {
+    if (!renovacaoPerdida || !podeRetomar()) return;
+    sessionStorage.setItem(CHAVE_RETOMADA, String(Date.now()));
+    guardarDestino(window.location.pathname);
+    setRetomando(true);
+    login({ extraParams: { prompt: "none" } }).catch(() => setRetomando(false));
+  }, [renovacaoPerdida, login]);
 
   useEffect(() => {
     if (status !== "authenticated" || !sub) return;
@@ -89,7 +114,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [logout]);
 
   const loading =
-    status === "loading" || (status === "authenticated" && !user && !erro);
+    status === "loading" ||
+    retomando ||
+    (renovacaoPerdida && podeRetomar()) ||
+    (status === "authenticated" && !user && !erro);
 
   return (
     <AuthContext.Provider
