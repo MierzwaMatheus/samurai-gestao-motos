@@ -80,7 +80,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [usuarioId, email]
   );
 
-  const signIn = useCallback(() => login(), [login]);
+  // Computador da oficina é compartilhado: depois de sair, o GateKey ainda lembra
+  // da última conta. Sem isto, quem clica em Entrar cairia na conta de outro.
+  const signIn = useCallback(() => login({ extraParams: { prompt: "login" } }), [login]);
   const signOut = useCallback(async () => {
     limparSessao();
     await logout();

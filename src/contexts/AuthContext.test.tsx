@@ -51,7 +51,8 @@ describe("AuthContext — login pelo GateKey", () => {
     expect(estado()).toBe("fora");
     expect(sessao.obterSessao).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("Entrar"));
-    expect(gk.login).toHaveBeenCalledOnce();
+    // Sempre pede a senha: o computador da oficina é compartilhado.
+    expect(gk.login).toHaveBeenCalledWith({ extraParams: { prompt: "login" } });
   });
 
   it("com sessão no GateKey, usa o id da conta do Supabase", async () => {
