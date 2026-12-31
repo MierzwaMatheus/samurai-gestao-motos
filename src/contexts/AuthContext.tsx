@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useState,
   ReactNode,
 } from "react";
@@ -48,7 +49,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const sub = contaGateKey?.sub ?? null;
   const email = contaGateKey?.email ?? null;
 
-  const [user, setUser] = useState<UsuarioLogado | null>(null);
+  const [usuarioId, setUsuarioId] = useState<string | null>(null);
   const [erro, setErro] = useState<string | null>(null);
 
   useEffect(apagarSessaoAntiga, []);
@@ -61,16 +62,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     obterSessao()
       .then(sessao => {
         if (!ativo) return;
-        if (sessao) setUser({ id: sessao.usuarioId, email });
+        if (sessao) setUsuarioId(sessao.usuarioId);
         else setErro("Não foi possível entrar agora.");
       })
       .catch((e: Error) => ativo && setErro(e.message));
     return () => {
       ativo = false;
       limparSessao();
-      setUser(null);
+      setUsuarioId(null);
     };
-  }, [status, sub, email, getAccessToken]);
+    // O email fica fora: a renovação do GateKey pode vir sem ele, e refazer a
+    // entrada desmontaria a tela no meio de um cadastro.
+  }, [status, sub, getAccessToken]);
+
+  const user = useMemo(
+    () => (usuarioId ? { id: usuarioId, email } : null),
+    [usuarioId, email]
+  );
 
   const signIn = useCallback(() => login(), [login]);
   const signOut = useCallback(async () => {

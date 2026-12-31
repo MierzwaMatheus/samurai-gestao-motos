@@ -518,11 +518,17 @@ export default function Usuarios() {
       >
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>Convite criado</DialogTitle>
+            <DialogTitle>
+              {conviteCriado?.link || conviteCriado?.emailEnviado
+                ? "Convite criado"
+                : "Convite em aberto"}
+            </DialogTitle>
             <DialogDescription>
               {conviteCriado?.emailEnviado
                 ? `Enviamos o convite para ${conviteCriado.email}.`
-                : `O email para ${conviteCriado?.email} não saiu. Mande o link abaixo para a pessoa.`}
+                : conviteCriado?.link
+                  ? `O email para ${conviteCriado.email} não saiu. Mande o link abaixo para a pessoa.`
+                  : `${conviteCriado?.email} já tinha um convite em aberto. Ele voltou a valer: a pessoa entra pelo link do email que já recebeu.`}
             </DialogDescription>
           </DialogHeader>
           {conviteCriado?.link && (
@@ -531,10 +537,10 @@ export default function Usuarios() {
                 readOnly
                 aria-label="Link do convite"
                 value={conviteCriado.link}
-                className="bg-card border-foreground/10 h-11"
+                className="bg-card border-foreground/10 h-11 min-w-0 flex-1"
               />
               <Button
-                className="btn-samurai h-11"
+                className="btn-samurai h-11 w-auto shrink-0"
                 onClick={() => handleCopiarLink(conviteCriado.link!)}
               >
                 Copiar

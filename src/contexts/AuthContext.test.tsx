@@ -69,6 +69,21 @@ describe("AuthContext — login pelo GateKey", () => {
     await waitFor(() => expect(estado()).toBe("Seu usuário está inativo."));
   });
 
+  it("renovar a sessão não recarrega a tela, mesmo sem o email no token", async () => {
+    Object.assign(gk, {
+      status: "authenticated",
+      user: { sub: "gk1", email: "a@b.c" },
+    });
+    sessao.obterSessao.mockResolvedValue({ usuarioId: "sb1" });
+    const { rerender } = render(tela());
+    await waitFor(() => expect(estado()).toBe("sb1"));
+    Object.assign(gk, { user: { sub: "gk1" } });
+    rerender(tela());
+    expect(estado()).toBe("sb1");
+    expect(sessao.obterSessao).toHaveBeenCalledOnce();
+    expect(sessao.limparSessao).not.toHaveBeenCalled();
+  });
+
   it("perdeu a sessão no GateKey: sai do Samurai na hora", async () => {
     Object.assign(gk, { status: "authenticated", user: { sub: "gk1" } });
     sessao.obterSessao.mockResolvedValue({ usuarioId: "sb1" });
