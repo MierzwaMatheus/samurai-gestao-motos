@@ -1,3 +1,5 @@
+import { useEffect } from "react";
+import { consumirDestino } from "@/infrastructure/auth/destinoLogin";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import NotFound from "@/pages/NotFound";
@@ -13,7 +15,9 @@ import { Relatorios } from "@/pages/Relatorios";
 import { Route, Switch, useLocation } from "wouter";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { ThemeProvider } from "./contexts/ThemeContext";
+import { StorageInfoProvider } from "./contexts/StorageInfoContext";
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
+import { SupabaseStorageApi } from "./infrastructure/storage/SupabaseStorageApi";
 import { Loader2 } from "lucide-react";
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
@@ -36,6 +40,14 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+function DepoisDoLogin() {
+  const [, setLocation] = useLocation();
+  useEffect(() => {
+    setLocation(consumirDestino(), { replace: true });
+  }, [setLocation]);
+  return null;
+}
+
 function Router() {
   const { user, loading } = useAuth();
   const [location] = useLocation();
@@ -53,9 +65,9 @@ function Router() {
     return <Login />;
   }
 
-  // Redireciona para home se autenticado e estiver na página de login
-  if (user && location === "/login") {
-    return <Cadastro />;
+  // Acabou de entrar: abre a página pedida antes do login (ou o início)
+  if (user && (location === "/login" || location === "/callback")) {
+    return <DepoisDoLogin />;
   }
 
   return (
@@ -116,10 +128,12 @@ function App() {
           defaultTheme="light"
           switchable
         >
-          <TooltipProvider>
-            <Toaster />
-            <Router />
-          </TooltipProvider>
+          <StorageInfoProvider storageApi={new SupabaseStorageApi()}>
+            <TooltipProvider>
+              <Toaster />
+              <Router />
+            </TooltipProvider>
+          </StorageInfoProvider>
         </ThemeProvider>
       </AuthProvider>
     </ErrorBoundary>

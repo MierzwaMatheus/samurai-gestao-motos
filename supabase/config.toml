@@ -42,13 +42,17 @@ enabled = true
 site_url = "http://localhost:3000"
 additional_redirect_urls = ["https://localhost:3000"]
 jwt_expiry = 3600
-enable_signup = true
+enable_signup = false
 
 [auth.email]
-enable_signup = true
+enable_signup = false
 double_confirm_changes = true
 enable_confirmations = false
 
 [functions.calcular-frete]
 verify_jwt = false
 
+
+# Recebe o token do GateKey (não o do Supabase) e valida por conta própria.
+[functions.entrar-gatekey]
+verify_jwt = false

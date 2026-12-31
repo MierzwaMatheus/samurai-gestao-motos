@@ -35,6 +35,7 @@ export interface DadosCadastro {
   entradaId?: string; // ID da entrada existente quando em modo de edição
   orcamentoId?: string; // ID do orçamento quando editando a partir de um orçamento
   telefone?: string;
+  cpfCnpj?: string; // CPF ou CNPJ do cliente (opcional)
   endereco?: string;
   cep?: string;
   moto: string;
@@ -65,6 +66,7 @@ export interface Cliente {
   email?: string;
   endereco?: string;
   cep?: string;
+  cpfCnpj?: string; // Opcional; sai impresso na OS quando preenchido
   numeroServicos: number;
   criadoEm: Date;
   atualizadoEm: Date;
@@ -277,11 +279,23 @@ export interface Usuario {
   criadoPor?: string;
 }
 
-export interface CriarUsuarioInput {
+export interface ConvidarUsuarioInput {
   email: string;
-  senha: string;
   nome: string;
-  permissao?: PermissaoUsuario;
+  permissao: PermissaoUsuario;
+}
+
+export type ResultadoConvite =
+  | { tipo: "liberado" }
+  | { tipo: "convite"; link: string | null; emailEnviado: boolean };
+
+/** Convite não aceito, ou acesso liberado de quem ainda não entrou. */
+export interface AcessoPendente {
+  id: string;
+  tipo: "convite" | "liberado";
+  email: string;
+  nome: string;
+  permissao: PermissaoUsuario;
 }
 
 export interface AtualizarUsuarioInput {

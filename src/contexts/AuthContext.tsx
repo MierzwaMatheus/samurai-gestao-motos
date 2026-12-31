@@ -1,95 +1,131 @@
-import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
-import { User, Session, AuthError } from '@supabase/supabase-js';
-import { supabase } from '@/infrastructure/supabase/client';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  ReactNode,
+} from "react";
+import { useGateKey } from "@gatekey/react";
+import { guardarDestino } from "@/infrastructure/auth/destinoLogin";
+import {
+  definirFonteGateKey,
+  limparSessao,
+  obterSessao,
+} from "@/infrastructure/auth/sessaoSupabase";
+
+export interface UsuarioLogado {
+  id: string;
+  email: string | null;
+}
 
 interface AuthContextType {
-  user: User | null;
-  session: Session | null;
+  user: UsuarioLogado | null;
   loading: boolean;
-  signIn: (email: string, password: string) => Promise<{ error: AuthError | null }>;
-  signUp: (email: string, password: string) => Promise<{ error: AuthError | null }>;
+  /** Por que a entrada falhou, pronto para mostrar na tela. */
+  erro: string | null;
+  signIn: () => Promise<void>;
   signOut: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+/** O login antigo guardava a sessão do Supabase no navegador. */
+function apagarSessaoAntiga() {
+  for (const chave of Object.keys(localStorage)) {
+    if (/^sb-.+-auth-token/.test(chave)) localStorage.removeItem(chave);
+  }
+}
+
+const CHAVE_RETOMADA = "samurai:retomada";
+
+/** Uma tentativa por minuto, para nunca ficar indo e voltando do GateKey. */
+function podeRetomar(): boolean {
+  const ultima = Number(sessionStorage.getItem(CHAVE_RETOMADA) ?? 0);
+  return navigator.onLine && Date.now() - ultima > 60_000;
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
-  const [session, setSession] = useState<Session | null>(null);
-  const [loading, setLoading] = useState(true);
+  const {
+    status,
+    user: contaGateKey,
+    error: erroGateKey,
+    login,
+    logout,
+    getAccessToken,
+  } = useGateKey();
+  const sub = contaGateKey?.sub ?? null;
+  const email = contaGateKey?.email ?? null;
+
+  const [usuarioId, setUsuarioId] = useState<string | null>(null);
+  const [erro, setErro] = useState<string | null>(null);
+
+  const [retomando, setRetomando] = useState(false);
+
+  useEffect(apagarSessaoAntiga, []);
+
+  // Recarregar a página no meio de uma renovação perde o token novo, e o GateKey
+  // encerra a renovação. A sessão de lá continua: entra de novo sem pedir senha.
+  const renovacaoPerdida =
+    status === "unauthenticated" &&
+    (erroGateKey as { code?: string } | null)?.code === "refresh_failed";
 
   useEffect(() => {
-    // Verifica sessão atual
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session);
-      setUser(session?.user ?? null);
-      setLoading(false);
-    });
+    if (!renovacaoPerdida || !podeRetomar()) return;
+    sessionStorage.setItem(CHAVE_RETOMADA, String(Date.now()));
+    guardarDestino(window.location.pathname);
+    setRetomando(true);
+    login({ extraParams: { prompt: "none" } }).catch(() => setRetomando(false));
+  }, [renovacaoPerdida, login]);
 
-    // Escuta mudanças na autenticação
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      setSession(session);
-      setUser(session?.user ?? null);
-      setLoading(false);
-    });
+  useEffect(() => {
+    if (status !== "authenticated" || !sub) return;
+    let ativo = true;
+    setErro(null);
+    definirFonteGateKey(() => getAccessToken());
+    obterSessao()
+      .then(sessao => {
+        if (!ativo) return;
+        if (sessao) setUsuarioId(sessao.usuarioId);
+        else setErro("Não foi possível entrar agora.");
+      })
+      .catch((e: Error) => ativo && setErro(e.message));
+    return () => {
+      ativo = false;
+      limparSessao();
+      setUsuarioId(null);
+    };
+    // O email fica fora: a renovação do GateKey pode vir sem ele, e refazer a
+    // entrada desmontaria a tela no meio de um cadastro.
+  }, [status, sub, getAccessToken]);
 
-    return () => subscription.unsubscribe();
-  }, []);
+  const user = useMemo(
+    () => (usuarioId ? { id: usuarioId, email } : null),
+    [usuarioId, email]
+  );
 
-  const signIn = async (email: string, password: string) => {
-    const { error } = await supabase.auth.signInWithPassword({
-      email,
-      password,
-    });
-    return { error };
-  };
+  // Computador da oficina é compartilhado: depois de sair, o GateKey ainda lembra
+  // da última conta. Sem isto, quem clica em Entrar cairia na conta de outro.
+  const signIn = useCallback(() => login({ extraParams: { prompt: "login" } }), [login]);
+  const signOut = useCallback(async () => {
+    limparSessao();
+    await logout();
+  }, [logout]);
 
-  const signUp = async (email: string, password: string) => {
-    const { error } = await supabase.auth.signUp({
-      email,
-      password,
-    });
-    return { error };
-  };
-
-  const signOut = async () => {
-    // Estratégia manual em vez de `supabase.auth.signOut()`:
-    //
-    // O `_signOut` do supabase-js v2.89.0 (node_modules/.../GoTrueClient.ts
-    // linhas 2148-2174) SEMPRE chama `admin.signOut(accessToken, scope)`
-    // no servidor se tem accessToken — o `scope` só define o que o
-    // servidor invalida, não se a chamada é feita. Quando o refresh
-    // token está expirado, o servidor devolve 403 que o supabase-js
-    // IGNORA internamente (linhas 2157-2164) mas a chamada de rede
-    // aparece no DevTools.
-    //
-    // Pra SUMIR com a requisição:
-    // 1. Remover manualmente as chaves de auth do localStorage
-    // 2. `window.location.href = '/login'` força reload — recria o
-    //    supabase client do zero (sem sessão em memória) e suprime
-    //    também o `autoRefreshToken` que tentaria refresh com token
-    //    expirado no background.
-    if (typeof window !== "undefined" && window.localStorage) {
-      for (let i = localStorage.length - 1; i >= 0; i--) {
-        const key = localStorage.key(i);
-        if (key && key.includes("auth-token")) {
-          localStorage.removeItem(key);
-        }
-      }
-    }
-    window.location.href = "/login";
-  };
+  const loading =
+    status === "loading" ||
+    retomando ||
+    (renovacaoPerdida && podeRetomar()) ||
+    (status === "authenticated" && !user && !erro);
 
   return (
     <AuthContext.Provider
       value={{
         user,
-        session,
         loading,
+        erro: erro ?? erroGateKey?.message ?? null,
         signIn,
-        signUp,
         signOut,
       }}
     >
@@ -101,8 +137,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 export function useAuth() {
   const context = useContext(AuthContext);
   if (context === undefined) {
-    throw new Error('useAuth deve ser usado dentro de um AuthProvider');
+    throw new Error("useAuth deve ser usado dentro de um AuthProvider");
   }
   return context;
 }
-

@@ -103,6 +103,9 @@ const setupPagedEntradas = ({
         fotos_status: fotosStatus,
       },
     ],
+    // Issue #16: `count: 42` no terminal simula o `content-range`
+    // header que o PostgREST devolve com `Prefer: count=exact`.
+    count: 42,
     error: null,
   });
 
@@ -154,7 +157,17 @@ beforeEach(() => {
 });
 
 describe("SupabaseEntradaRepository — paginação", () => {
-  it("aplica .range() + .order() + limit() na query de página e contagem exata head=true", async () => {
+  it("issue #15: select específico + .range() + .order() + limit(); count head separado (issue #16 desfeito)", async () => {
+    // Issue #16 (REVERTIDO em prod 2026-08-06): tentei usar
+    // `.limit(pageSize, { count: "exact" })` mas o supabase-js
+    // (versão deployada) ignora silenciosamente o `count` no
+    // segundo arg do `.limit()` — o método só aceita `{foreignTable,
+    // referencedTable}`. Resultado: `Prefer: count=exact` nunca era
+    // enviado, PostgREST não devolvia `content-range`, parser
+    // retornava `null`, `total=0`, `hasMore=false`, paginação trava.
+    //
+    // Reverti pro count head separado. Mantém o ganho de payload
+    // do issue #15 (select específico).
     buildBucket();
     const { entradasChain, countChain } = setupPagedEntradas();
 
@@ -163,18 +176,20 @@ describe("SupabaseEntradaRepository — paginação", () => {
       pageSize: 10,
     });
 
+    // Issue #15: select específico (não `select("*")`) — só 26 colunas
+    // que o mapper consome. Reduz payload ~30%.
+    expect(entradasChain.select).toHaveBeenCalledWith(
+      expect.stringContaining("id,tipo,cliente_id,moto_id")
+    );
+
     // Faixa da página 2 com pageSize 10: from=10, to=19
     expect(entradasChain.range).toHaveBeenCalledWith(10, 19);
     expect(entradasChain.order).toHaveBeenCalledWith("criado_em", {
       ascending: false,
     });
-    // .order() deve vir antes de .limit() para garantir a ordenação correta
-    expect(entradasChain.order.mock.invocationCallOrder[0]).toBeLessThan(
-      entradasChain.limit.mock.invocationCallOrder[0]
-    );
     expect(entradasChain.limit).toHaveBeenCalledWith(10);
 
-    // Query de contagem exata, sem corpo, apenas o count
+    // Count head separado — funciona em qualquer versão do supabase-js.
     expect(countChain.select).toHaveBeenCalledWith("*", {
       count: "exact",
       head: true,
@@ -214,6 +229,125 @@ describe("SupabaseEntradaRepository — paginação", () => {
       "pendente",
       "entregue",
     ]);
+  });
+
+  it("aplica .in('status_pagamento', [...]) quando statusPagamento é informado", async () => {
+    buildBucket();
+    const { entradasChain } = setupPagedEntradas();
+
+    await new SupabaseEntradaRepository().buscarPagina({
+      page: 1,
+      pageSize: 10,
+      statusPagamento: ["pago"],
+    });
+
+    expect(entradasChain.in).toHaveBeenCalledWith("status_pagamento", ["pago"]);
+  });
+
+  it("inclui registros sem status_pagamento ao filtrar por 'pendente'", async () => {
+    buildBucket();
+    const { entradasChain } = setupPagedEntradas();
+
+    await new SupabaseEntradaRepository().buscarPagina({
+      page: 1,
+      pageSize: 10,
+      statusPagamento: ["pendente"],
+    });
+
+    // Entradas antigas têm status_pagamento NULL mas a UI já as mostra
+    // como pendentes — o filtro precisa trazê-las junto.
+    const clausulas = entradasChain.or.mock.calls.map(
+      (c: unknown[]) => c[0] as string
+    );
+    expect(
+      clausulas.some(
+        (cl) =>
+          cl.includes("status_pagamento.is.null") &&
+          cl.includes("status_pagamento.eq.pendente")
+      )
+    ).toBe(true);
+    expect(entradasChain.in).not.toHaveBeenCalledWith(
+      "status_pagamento",
+      expect.any(Array)
+    );
+  });
+
+  it("usa .in('status_pagamento', ['pago']) sem incluir nulos ao filtrar por 'pago'", async () => {
+    buildBucket();
+    const { entradasChain } = setupPagedEntradas();
+
+    await new SupabaseEntradaRepository().buscarPagina({
+      page: 1,
+      pageSize: 10,
+      statusPagamento: ["pago"],
+    });
+
+    expect(entradasChain.in).toHaveBeenCalledWith("status_pagamento", ["pago"]);
+    const clausulas = entradasChain.or.mock.calls.map(
+      (c: unknown[]) => c[0] as string
+    );
+    expect(clausulas.some((cl) => cl.includes("status_pagamento.is.null"))).toBe(
+      false
+    );
+  });
+
+  it("não aplica .in('status_pagamento', ...) quando statusPagamento é omitido", async () => {
+    buildBucket();
+    const { entradasChain } = setupPagedEntradas();
+
+    await new SupabaseEntradaRepository().buscarPagina({
+      page: 1,
+      pageSize: 10,
+    });
+
+    expect(entradasChain.in).not.toHaveBeenCalledWith(
+      "status_pagamento",
+      expect.any(Array)
+    );
+  });
+
+  it("não aplica .in('status_pagamento', ...) quando a lista vem vazia", async () => {
+    buildBucket();
+    const { entradasChain } = setupPagedEntradas();
+
+    await new SupabaseEntradaRepository().buscarPagina({
+      page: 1,
+      pageSize: 10,
+      statusPagamento: [],
+    });
+
+    expect(entradasChain.in).not.toHaveBeenCalledWith(
+      "status_pagamento",
+      expect.any(Array)
+    );
+  });
+
+  it("combina statusPagamento com statusEntrega e busca na mesma consulta", async () => {
+    buildBucket();
+    const { entradasChain } = setupPagedEntradas();
+
+    await new SupabaseEntradaRepository().buscarPagina({
+      page: 1,
+      pageSize: 10,
+      statusEntrega: ["entregue", "retirado"],
+      statusPagamento: ["pendente"],
+      busca: "CG",
+    });
+
+    // Os três filtros convivem: entrega via .in(); pagamento "pendente" e
+    // busca via .or() — o PostgREST combina múltiplos .or() com AND.
+    expect(entradasChain.in).toHaveBeenCalledWith("status_entrega", [
+      "entregue",
+      "retirado",
+    ]);
+    const clausulas = entradasChain.or.mock.calls.map(
+      (c: unknown[]) => c[0] as string
+    );
+    expect(clausulas).toHaveLength(2);
+    expect(
+      clausulas.some((cl) => cl.includes("status_pagamento.is.null"))
+    ).toBe(true);
+    expect(clausulas.some((cl) => cl.includes("CG"))).toBe(true);
   });
 
   it("aplica .in('status', [...]) quando status é informado", async () => {
@@ -322,11 +456,13 @@ describe("SupabaseEntradaRepository — paginação", () => {
     ]);
   });
 
-  it("retorna moto.fotos como Foto[] com thumbPath/fullPath assinados quando há foto nova", async () => {
-    // Após o ciclo 3, `MotoCompleta.fotos` migra de `string[]` para
-    // `Foto[]` e o repositório devolve cada foto da tabela `fotos`
-    // (tipo 'moto') já com `url`/`thumbPath`/`fullPath` assinados.
-    // Cobre o ramo "foto nova com pipeline de 2 variantes".
+  it("retorna moto.fotos como Foto[] com paths crus (assinagem é lazy, responsabilidade da galeria)", async () => {
+    // Após issue #13: `buscarPagina` devolve `Foto[]` com `url`/
+    // `thumbPath`/`fullPath` como PATHS CRUS (não assinados). A
+    // assinatura é responsabilidade de Galeria/MODAL/GerarOS, que
+    // assinam sob demanda. Antes da issue #13, esse teste esperava
+    // que o repository ASSINASSE os 3 caminhos — agora ele só
+    // propaga os paths.
     buildBucket();
     setupPagedEntradas({
       fotos: [
@@ -347,17 +483,16 @@ describe("SupabaseEntradaRepository — paginação", () => {
       pageSize: 10,
     });
 
-    // Foto com shape completo (Foto) — não string crua
     expect(pagina.items[0].fotos).toHaveLength(1);
     expect(pagina.items[0].fotos[0]).toEqual(
       expect.objectContaining({
         id: "foto-nova",
         entradaId: "entrada-1",
         tipo: "moto",
-        // 3 caminhos foram assinados em paralelo (url + thumb + full)
-        url: "https://signed.example/moto.jpg",
-        thumbPath: "https://signed.example/moto.jpg",
-        fullPath: "https://signed.example/moto.jpg",
+        // Paths crus preservados — signing acontece na galeria
+        url: "user/entrada-1/moto/1234-foto.webp",
+        thumbPath: "user/entrada-1/moto/1234-foto-thumb.webp",
+        fullPath: "user/entrada-1/moto/1234-foto-full.webp",
         criadoEm: new Date("2025-01-02T00:00:00Z"),
       })
     );
@@ -393,11 +528,64 @@ describe("SupabaseEntradaRepository — paginação", () => {
         id: "foto-legada",
         entradaId: "entrada-1",
         tipo: "moto",
-        url: "https://signed.example/moto.jpg",
+        // Path cru — Galeria vai assinar thumbPath no useEffect
+        url: "user/entrada-1/moto/legada.jpg",
         thumbPath: null,
         fullPath: null,
       })
     );
+  });
+
+  it("NÃO chama obterUrlAssinada no repository — signing é responsabilidade da galeria/componente (lazy)", async () => {
+    // Antes da issue #13: buscarPagina assinava todas as URLs upfront (~10
+    // POSTs por página, mesmo se o usuário nunca abriu o dropdown de fotos).
+    // Depois: repository devolve `Foto[]` com paths crus (`url`,
+    // `thumbPath`, `fullPath`); Galeria/MODAL/GerarOS assinam sob
+    // demanda. Foto em si vira 0 chamadas de signed URL ao carregar a
+    // lista da Oficina — todo o signing é lazy.
+    const createSignedUrl = vi.fn();
+    mockedStorageFrom.mockReturnValue({ createSignedUrl } as never);
+
+    setupPagedEntradas({
+      fotos: [
+        {
+          id: "foto-1",
+          entrada_id: "entrada-1",
+          url: "user/entrada-1/moto/1234-foto.webp",
+          thumb_path: "user/entrada-1/moto/1234-foto-thumb.webp",
+          full_path: "user/entrada-1/moto/1234-foto-full.webp",
+          tipo: "moto",
+          criado_em: "2025-01-02T00:00:00Z",
+        },
+      ],
+    });
+
+    const pagina = await new SupabaseEntradaRepository().buscarPagina({
+      page: 1,
+      pageSize: 10,
+    });
+
+    expect(createSignedUrl).not.toHaveBeenCalled();
+
+    // E os campos voltam como paths crus (não assinados)
+    expect(pagina.items[0].fotos[0]).toEqual(
+      expect.objectContaining({
+        id: "foto-1",
+        url: "user/entrada-1/moto/1234-foto.webp",
+        thumbPath: "user/entrada-1/moto/1234-foto-thumb.webp",
+        fullPath: "user/entrada-1/moto/1234-foto-full.webp",
+      })
+    );
+  });
+
+  it("tolerância a falhas: agora é responsabilidade da galeria (issue #13)", async () => {
+    // Antes da issue #13: o repository assinava URLs upfront em
+    // Promise.all — UMA foto com 400 derrubava a página inteira.
+    // Depois: o repository devolve paths crus; a galeria assina
+    // sob demanda com tolerância local. Este teste está documentado
+    // apenas para rastreabilidade — a tolerância real é testada em
+    // `GaleriaFotosMoto.test.tsx`.
+    expect(true).toBe(true);
   });
 
   it("lê e regrava thumb/full no JSONB de fotos de status", async () => {

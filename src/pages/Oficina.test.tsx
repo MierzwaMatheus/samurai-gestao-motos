@@ -662,6 +662,150 @@ describe("Oficina — toast de erro em Adicionar Foto de Status", () => {
 });
 
 // ============================================================================
+// Conclusão de serviço espelha statusEntrega → aba "Concluídos"
+// ----------------------------------------------------------------------------
+// A aba "Concluídos" filtra server-side por `statusEntrega IN
+// ('entregue', 'retirado')`. O fluxo "Concluir" (= confirmar
+// pagamento) precisa setar `statusEntrega: "entregue"` no payload do
+// `atualizarProgresso` e na atualização otimista `atualizarMoto` em
+// AMBAS as instâncias de `useMotosOficina` (Em Andamento e
+// Concluídos) — sem isso, o card fica preso na aba "Em Andamento"
+// mesmo com `status="concluido"`. Espelha o padrão já existente do
+// "Reabrir" (`Oficina.tsx:302-335`), que reseta
+// `statusEntrega: "pendente"`.
+// ============================================================================
+describe("Oficina — concluir move moto para a aba 'Concluídos' (statusEntrega)", () => {
+  it("'Concluir' → confirmar pagamento envia statusEntrega:'entregue' no payload e na otimista", async () => {
+    // Mock dedicado: vi.clearAllMocks() zera call history mas mantém
+    // mockReturnValue de testes anteriores — resetamos aqui para
+    // garantir isolamento.
+    useAtualizarProgressoStatusMock.mockReset();
+    const atualizarMock = vi.fn().mockResolvedValue(true);
+    useAtualizarProgressoStatusMock.mockReturnValue({
+      atualizar: atualizarMock,
+      loading: false,
+      error: null,
+    });
+
+    // Moto na aba "Em Andamento" com status='alinhando' (o botão
+    // "Concluir" só é renderizado para esse status, ver
+    // `Oficina.tsx:770-801`).
+    const motoAlinhando = {
+      ...makeMoto("em-1"),
+      status: "alinhando" as const,
+    };
+    const { emAndamento, concluidos } = mockUseMotosOficina(
+      { motos: [motoAlinhando], total: 1, hasMore: false },
+      { motos: [], total: 0, hasMore: false }
+    );
+
+    render(<Oficina />);
+
+    // 1. Clicar no botão "Concluir" do card.
+    const botaoConcluir = await screen.findByRole("button", {
+      name: /^concluir$/i,
+    });
+    fireEvent.click(botaoConcluir);
+
+    // 2. Modal de pagamento abre → selecionar "Pix".
+    const botaoPix = await screen.findByRole("button", { name: /^pix$/i });
+    fireEvent.click(botaoPix);
+
+    // 3. Botão "Confirmar" (habilitado após escolher forma de
+    //    pagamento, `Oficina.tsx:1228`).
+    const botaoConfirmar = screen.getByRole("button", {
+      name: /^confirmar$/i,
+    });
+    fireEvent.click(botaoConfirmar);
+
+    // 4. atualizarProgresso chamado UMA vez com o payload correto.
+    await waitFor(() => {
+      expect(atualizarMock).toHaveBeenCalledTimes(1);
+    });
+    // statusEntrega: 'entregue' faz a moto aparecer na aba
+    // "Concluídos" no próximo load server-side. Hoje essa
+    // asserção FALHA (código omite o campo) — é o RED do TDD.
+    expect(atualizarMock).toHaveBeenCalledWith(
+      "em-1",
+      expect.objectContaining({
+        status: "concluido",
+        statusEntrega: "entregue",
+        formaPagamento: "pix",
+      })
+    );
+
+    // 5. Atualização otimista: ambas as instâncias recebem
+    //    statusEntrega: 'entregue' para que o card SUMA da lista
+    //    "Em Andamento" (filtro client-side `statusEntrega ===
+    //    'pendente'`, `Oficina.tsx:514`) e APAREÇA na lista
+    //    "Concluídos" (`Oficina.tsx:519`).
+    expect(emAndamento.atualizarMoto).toHaveBeenCalledWith(
+      "em-1",
+      expect.objectContaining({ statusEntrega: "entregue" })
+    );
+    expect(concluidos.atualizarMoto).toHaveBeenCalledWith(
+      "em-1",
+      expect.objectContaining({ statusEntrega: "entregue" })
+    );
+  });
+
+  it("(regressão) 'Reabrir' continua resetando statusEntrega para 'pendente'", async () => {
+    useAtualizarProgressoStatusMock.mockReset();
+    const atualizarMock = vi.fn().mockResolvedValue(true);
+    useAtualizarProgressoStatusMock.mockReturnValue({
+      atualizar: atualizarMock,
+      loading: false,
+      error: null,
+    });
+
+    // Moto na aba "Concluídos" com status='concluido' e
+    // statusEntrega='entregue' (o botão "Reabrir" só é renderizado
+    // quando moto.status === 'concluido').
+    const motoConcluida = {
+      ...makeMoto("con-1"),
+      status: "concluido" as const,
+      statusEntrega: "entregue" as const,
+    };
+    mockUseMotosOficina(
+      { motos: [], total: 0, hasMore: false },
+      { motos: [motoConcluida], total: 1, hasMore: false }
+    );
+
+    render(<Oficina />);
+
+    // Trocar para a aba "Concluídos" (default é "Em Andamento";
+    // o filtro client-side da aba Em Andamento exclui esta moto).
+    // Radix Tabs usa pointer/mouseDown + click (mesmo padrão do
+    // teste "(b) trocar aba zera paginação" acima).
+    const tabConcluidos = screen.getByRole("tab", { name: /concluídos/i });
+    act(() => {
+      fireEvent.pointerDown(tabConcluidos, { button: 0, ctrlKey: false });
+      fireEvent.mouseDown(tabConcluidos, { button: 0 });
+      fireEvent.click(tabConcluidos);
+    });
+
+    // Botão "Reabrir" do card.
+    const botaoReabrir = await screen.findByRole("button", {
+      name: /^reabrir$/i,
+    });
+    fireEvent.click(botaoReabrir);
+
+    await waitFor(() => {
+      expect(atualizarMock).toHaveBeenCalledTimes(1);
+    });
+    // statusEntrega: 'pendente' é o que faz a moto voltar para a
+    // aba "Em Andamento" (filtro server-side).
+    expect(atualizarMock).toHaveBeenCalledWith(
+      "con-1",
+      expect.objectContaining({
+        status: "pendente",
+        statusEntrega: "pendente",
+      })
+    );
+  });
+});
+
+// ============================================================================
 // Ciclo 3 — `MotoCompleta.fotos` migra para `Foto[]` + `Oficina` consome
 // ----------------------------------------------------------------------------
 // A página não deve mais embrulhar `string` num `Foto` com
@@ -773,5 +917,121 @@ describe("Oficina — ciclo 3 (galeria de fotos da moto consome Foto[])", () => 
         tipo: "moto",
       })
     );
+  });
+});
+
+// ============================================================================
+// Filtro Pago / Pendente na aba Concluídos
+// ----------------------------------------------------------------------------
+// O filtro é server-side: a página não fatia a lista localmente, ela
+// repassa `statusPagamento` ao `useMotosOficina` da aba Concluídos, que
+// por sua vez combina com a busca (AND) no backend. Assim o contador
+// "Mostrando X de Y" e o scroll infinito continuam corretos.
+// ============================================================================
+describe("Oficina — filtro Pago/Pendente na aba Concluídos", () => {
+  /** Último `opts` com que a instância de Concluídos (2ª chamada) foi montada. */
+  const ultimoOptsConcluidos = () => {
+    const chamadas = useMotosOficinaMock.mock.calls;
+    // As instâncias alternam: índices ímpares são a de Concluídos.
+    for (let i = chamadas.length - 1; i >= 0; i--) {
+      if (i % 2 === 1) return chamadas[i][1] as Record<string, unknown>;
+    }
+    return undefined;
+  };
+
+  const abrirConcluidos = () => {
+    fireEvent.click(screen.getByRole("tab", { name: /Concluídos/i }));
+  };
+
+  it("começa em 'Todos', sem enviar filtro de pagamento ao servidor", async () => {
+    mockUseMotosOficina();
+    render(<Oficina />);
+    abrirConcluidos();
+
+    expect(ultimoOptsConcluidos()?.statusPagamento).toBeUndefined();
+  });
+
+  it("envia statusPagamento ['pago'] ao escolher Pago", async () => {
+    mockUseMotosOficina();
+    render(<Oficina />);
+    abrirConcluidos();
+
+    fireEvent.click(screen.getByTestId("oficina-filtro-pagamento-pago"));
+
+    expect(ultimoOptsConcluidos()?.statusPagamento).toEqual(["pago"]);
+  });
+
+  it("envia statusPagamento ['pendente'] ao escolher Pendente", async () => {
+    mockUseMotosOficina();
+    render(<Oficina />);
+    abrirConcluidos();
+
+    fireEvent.click(screen.getByTestId("oficina-filtro-pagamento-pendente"));
+
+    expect(ultimoOptsConcluidos()?.statusPagamento).toEqual(["pendente"]);
+  });
+
+  it("volta a não filtrar ao escolher Todos de novo", async () => {
+    mockUseMotosOficina();
+    render(<Oficina />);
+    abrirConcluidos();
+
+    fireEvent.click(screen.getByTestId("oficina-filtro-pagamento-pago"));
+    fireEvent.click(screen.getByTestId("oficina-filtro-pagamento-todos"));
+
+    expect(ultimoOptsConcluidos()?.statusPagamento).toBeUndefined();
+  });
+
+  it("recarrega a lista de Concluídos ao trocar o filtro de pagamento", () => {
+    const { concluidos } = mockUseMotosOficina();
+    render(<Oficina />);
+    abrirConcluidos();
+
+    const antes = concluidos.recarregar.mock.calls.length;
+    fireEvent.click(screen.getByTestId("oficina-filtro-pagamento-pago"));
+
+    // Sem isso o botão fica marcado mas a lista continua a anterior.
+    expect(concluidos.recarregar.mock.calls.length).toBeGreaterThan(antes);
+  });
+
+  it("não dispara recarga extra de Concluídos na montagem", () => {
+    const { concluidos } = mockUseMotosOficina();
+    render(<Oficina />);
+
+    // Só a carga inicial — o efeito do filtro não pode duplicar a request.
+    expect(concluidos.recarregar).toHaveBeenCalledTimes(1);
+  });
+
+  it("não aplica o filtro de pagamento à aba Em Andamento", async () => {
+    mockUseMotosOficina();
+    render(<Oficina />);
+    abrirConcluidos();
+
+    fireEvent.click(screen.getByTestId("oficina-filtro-pagamento-pago"));
+
+    const chamadasEmAndamento = useMotosOficinaMock.mock.calls.filter(
+      (_c, i) => i % 2 === 0
+    );
+    for (const chamada of chamadasEmAndamento) {
+      expect(
+        (chamada[1] as Record<string, unknown>).statusPagamento
+      ).toBeUndefined();
+    }
+  });
+
+  it("mantém a busca textual da aba ao trocar o filtro de pagamento", async () => {
+    const { concluidos } = mockUseMotosOficina();
+    render(<Oficina />);
+    abrirConcluidos();
+
+    fireEvent.change(screen.getByTestId("oficina-concluidos-busca"), {
+      target: { value: "CG" },
+    });
+    fireEvent.click(screen.getByTestId("oficina-filtro-pagamento-pago"));
+
+    // O termo digitado continua no input e o filtro foi para o servidor.
+    expect(screen.getByTestId("oficina-concluidos-busca")).toHaveValue("CG");
+    expect(concluidos.setBusca).toHaveBeenCalled();
+    expect(ultimoOptsConcluidos()?.statusPagamento).toEqual(["pago"]);
   });
 });

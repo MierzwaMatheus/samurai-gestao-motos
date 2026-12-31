@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, waitFor } from "@testing-library/react";
+import { render, waitFor, screen } from "@testing-library/react";
 
 import GaleriaFotosMoto from "@/components/GaleriaFotosMoto";
 import type { Foto } from "@shared/types";
@@ -17,7 +17,8 @@ vi.mock("@/components/ModalVisualizacaoFoto", () => ({
 }));
 
 // Mock do cliente Supabase: precisamos controlar o retorno de
-// `storage.from("fotos")` para observar os argumentos de `createSignedUrl`.
+// `storage.from("fotos")` para observar os argumentos de `getPublicUrl`
+// (ciclo 3: moto usa public URL via `obterUrlParaFoto`).
 vi.mock("@/infrastructure/supabase/client", () => {
   const from = vi.fn();
   return {
@@ -34,18 +35,21 @@ import { _clearUrlCache } from "@/infrastructure/storage/urlCache";
 const mockedFrom = vi.mocked(supabase.storage.from);
 
 /**
- * Monta o duplo de teste do bucket. Retorna o spy de `createSignedUrl` para
- * que cada teste observe exatamente os argumentos recebidos.
+ * Monta o duplo de teste do bucket, expondo os spies de `getPublicUrl`
+ * (moto/status → public) e `createSignedUrl` (documento → signed).
  */
 const buildBucket = () => {
   const createSignedUrl = vi.fn().mockResolvedValue({
     data: { signedUrl: "https://signed.example/thumb.jpg" },
     error: null,
   });
+  const getPublicUrl = vi.fn((path: string) => ({
+    data: { publicUrl: `https://public.example/${path}` },
+  }));
 
-  mockedFrom.mockReturnValue({ createSignedUrl } as never);
+  mockedFrom.mockReturnValue({ createSignedUrl, getPublicUrl } as never);
 
-  return { createSignedUrl };
+  return { createSignedUrl, getPublicUrl };
 };
 
 /**
@@ -75,9 +79,9 @@ beforeEach(() => {
   modalSpy.mockClear();
 });
 
-describe("GaleriaFotosMoto", () => {
-  it("chama createSignedUrl com (thumbPath, 3600) quando thumbPath existe", async () => {
-    const { createSignedUrl } = buildBucket();
+describe("GaleriaFotosMoto — ciclo 3 (obterUrlParaFoto com public URL)", () => {
+  it("chama getPublicUrl(thumbPath) quando thumbPath existe — moto usa bucket público", async () => {
+    const { createSignedUrl, getPublicUrl } = buildBucket();
 
     const foto: Foto = buildFoto({
       url: "user/entrada/moto/full.jpg",
@@ -86,19 +90,16 @@ describe("GaleriaFotosMoto", () => {
     render(<GaleriaFotosMoto fotos={[foto]} />);
 
     await waitFor(() => {
-      expect(createSignedUrl).toHaveBeenCalledTimes(1);
+      expect(getPublicUrl).toHaveBeenCalledTimes(1);
     });
 
     // O thumb (galeria) usa o thumbPath
-    expect(createSignedUrl).toHaveBeenCalledWith(
-      "user/entrada/moto/thumb.jpg",
-      3600
-    );
-    expect(createSignedUrl.mock.calls[0]).toHaveLength(2);
+    expect(getPublicUrl).toHaveBeenCalledWith("user/entrada/moto/thumb.jpg");
+    expect(createSignedUrl).not.toHaveBeenCalled();
   });
 
   it("aponta para o bucket 'fotos' do Supabase", async () => {
-    const { createSignedUrl } = buildBucket();
+    const { getPublicUrl } = buildBucket();
 
     const foto: Foto = buildFoto({
       url: "user/entrada/moto/full.jpg",
@@ -107,17 +108,17 @@ describe("GaleriaFotosMoto", () => {
     render(<GaleriaFotosMoto fotos={[foto]} />);
 
     await waitFor(() => {
-      expect(createSignedUrl).toHaveBeenCalledTimes(1);
+      expect(getPublicUrl).toHaveBeenCalledTimes(1);
     });
 
     expect(mockedFrom).toHaveBeenCalledWith("fotos");
   });
 
-  it("cai no url (signed) quando thumbPath é null — fallback para fotos legadas", async () => {
+  it("cai no url (public URL) quando thumbPath é null — fallback para fotos legadas", async () => {
     // Cobre o ramo CRÍTICO: `foto.thumbPath ?? foto.url` quando thumbPath
     // é null. Sem essa fallback, fotos legadas (sem thumb_path no banco)
     // ficariam sem imagem na galeria.
-    const { createSignedUrl } = buildBucket();
+    const { createSignedUrl, getPublicUrl } = buildBucket();
 
     const fotoLegada: Foto = buildFoto({
       url: "user/entrada/moto/legada.jpg",
@@ -126,25 +127,24 @@ describe("GaleriaFotosMoto", () => {
     render(<GaleriaFotosMoto fotos={[fotoLegada]} />);
 
     await waitFor(() => {
-      expect(createSignedUrl).toHaveBeenCalledTimes(1);
+      expect(getPublicUrl).toHaveBeenCalledTimes(1);
     });
 
-    expect(createSignedUrl).toHaveBeenCalledWith(
-      "user/entrada/moto/legada.jpg",
-      3600
-    );
+    expect(getPublicUrl).toHaveBeenCalledWith("user/entrada/moto/legada.jpg");
+    expect(createSignedUrl).not.toHaveBeenCalled();
   });
 
-  it("não chama createSignedUrl quando thumbPath é uma URL completa (já assinada)", async () => {
-    const { createSignedUrl } = buildBucket();
+  it("não chama getPublicUrl quando thumbPath é uma URL completa (já resolvida)", async () => {
+    const { createSignedUrl, getPublicUrl } = buildBucket();
 
     const foto: Foto = buildFoto({
       url: "user/entrada/moto/full.jpg",
-      thumbPath: "https://already-signed.example/thumb.jpg",
+      thumbPath: "https://already-public.example/thumb.jpg",
     });
     render(<GaleriaFotosMoto fotos={[foto]} />);
 
     await waitFor(() => {
+      expect(getPublicUrl).not.toHaveBeenCalled();
       expect(createSignedUrl).not.toHaveBeenCalled();
     });
   });
@@ -154,11 +154,11 @@ describe("GaleriaFotosMoto", () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it("passa urlsParaModal com signed URL do thumb e fallback para thumbPath original", async () => {
-    // O modal recebe `urlsParaModal` calculado no pai. Para cada foto, o
-    // modal recebe a URL assinada do thumb (ou o thumbPath original se já
-    // for URL completa). O fallback cobre fotos sem signed URL.
-    const { createSignedUrl } = buildBucket();
+  it("passa Foto[] completa para o modal (issue #13: modal resolve fullPath internamente)", async () => {
+    // Após issue #13: a galeria não monta mais `urlsParaModal` (string[]).
+    // O modal recebe `Foto[]` com thumbPath/fullPath como paths crus
+    // (ou URLs resolvidas) e ele próprio decide o que resolver sob demanda.
+    const { getPublicUrl, createSignedUrl } = buildBucket();
 
     const fotos: Foto[] = [
       buildFoto({
@@ -169,7 +169,7 @@ describe("GaleriaFotosMoto", () => {
       buildFoto({
         id: "2",
         url: "user/entrada/moto/full2.jpg",
-        thumbPath: "https://already-signed.example/thumb2.jpg",
+        thumbPath: "https://already-public.example/thumb2.jpg",
       }),
       buildFoto({
         id: "3",
@@ -181,69 +181,92 @@ describe("GaleriaFotosMoto", () => {
     render(<GaleriaFotosMoto fotos={fotos} />);
 
     await waitFor(() => {
-      // 2 chamadas signed: thumb1 e legado3 (url)
-      expect(createSignedUrl).toHaveBeenCalledTimes(2);
+      // 2 chamadas public: thumb1 e legado3 (url)
+      expect(getPublicUrl).toHaveBeenCalledTimes(2);
     });
 
-    // Modal foi renderizado (a spy capturou as props) com `urlsParaModal`.
+    expect(createSignedUrl).not.toHaveBeenCalled();
+
+    // Modal recebe a Foto[] intacta — sem transformação pra string[].
     expect(modalSpy).toHaveBeenCalled();
     const props = modalSpy.mock.calls.at(-1)?.[0] as {
-      fotos: string[];
+      fotos: Foto[];
     };
     expect(props).toBeDefined();
     expect(props.fotos).toHaveLength(3);
-    // Índice 0: signed URL do thumb1 gerada pelo Supabase
-    expect(props.fotos[0]).toBe("https://signed.example/thumb.jpg");
-    // Índice 1: thumbPath original (já começa com http, não foi assinado)
-    expect(props.fotos[1]).toBe("https://already-signed.example/thumb2.jpg");
-    // Índice 2: signed URL do url (foto legada, sem thumbPath)
-    expect(props.fotos[2]).toBe("https://signed.example/thumb.jpg");
+    // As URLs no objeto Foto permanecem como paths crus / URLs
+    // originais — o modal que decide o que resolver para fullPath.
+    expect(props.fotos[0]).toEqual(
+      expect.objectContaining({
+        id: "1",
+        url: "user/entrada/moto/full1.jpg",
+        thumbPath: "user/entrada/moto/thumb1.jpg",
+      })
+    );
+    expect(props.fotos[1]).toEqual(
+      expect.objectContaining({
+        id: "2",
+        thumbPath: "https://already-public.example/thumb2.jpg",
+      })
+    );
+    expect(props.fotos[2]).toEqual(
+      expect.objectContaining({
+        id: "3",
+        url: "user/entrada/moto/legada3.jpg",
+        thumbPath: null,
+      })
+    );
   });
 
-  it("passa url original (signed) ao modal quando thumbPath é URL completa e url é diferente", async () => {
-    // Mata o mutante de LogicalOperator em GaleriaFotosMoto.tsx:63
+  it("passa Foto[] sem transformação quando thumbPath é URL completa (issue #13)", async () => {
+    // Mata o mutante de LogicalOperator em GaleriaFotosMoto.tsx:32
     // (`??` → `&&`). Quando thumbPath já é uma URL completa (http) e
     // `url` aponta para um path distinto, o operador correto é `??`:
-    // precisamos do thumbPath (já assinado) e NÃO do `url` (path cru).
-    // Com o mutante `&&`, `pathOriginal` seria o `url` cru (string
-    // diferente), vazando a URL de alta resolução.
-    const { createSignedUrl } = buildBucket();
+    // o thumbPath vence e o url fica só como fallback de thumbPath.
+    const { createSignedUrl, getPublicUrl } = buildBucket();
 
     const fotos: Foto[] = [
       buildFoto({
         id: "1",
         url: "user/entrada/moto/legado.jpg",
-        thumbPath: "https://already-signed.example/thumb1.jpg",
+        thumbPath: "https://already-public.example/thumb1.jpg",
       }),
     ];
 
     render(<GaleriaFotosMoto fotos={fotos} />);
 
     await waitFor(() => {
+      expect(getPublicUrl).not.toHaveBeenCalled();
       expect(createSignedUrl).not.toHaveBeenCalled();
     });
 
     expect(modalSpy).toHaveBeenCalled();
     const props = modalSpy.mock.calls.at(-1)?.[0] as {
-      fotos: string[];
+      fotos: Foto[];
     };
     expect(props).toBeDefined();
-    // thumbPath é http → urls[0] é setado para o thumbPath original; o
-    // modal recebe o thumbPath (não o `url` legado).
-    expect(props.fotos[0]).toBe("https://already-signed.example/thumb1.jpg");
-    expect(props.fotos[0]).not.toBe("user/entrada/moto/legado.jpg");
+    // thumbPath é http → urls[0] é setado para o thumbPath original;
+    // modal recebe a Foto com ambos os campos preservados.
+    expect(props.fotos[0]).toEqual(
+      expect.objectContaining({
+        id: "1",
+        thumbPath: "https://already-public.example/thumb1.jpg",
+        url: "user/entrada/moto/legado.jpg",
+      })
+    );
+    expect(props.fotos[0].thumbPath).not.toBe("user/entrada/moto/legado.jpg");
   });
 
-  it("cai no thumbPath original quando createSignedUrl falha (carregamento parcial)", async () => {
-    // Mata o mutante de LogicalOperator em GaleriaFotosMoto.tsx:63
-    // (`??` → `&&`) no caminho em que `urls[index]` permanece
-    // undefined (porque createSignedUrl rejeitou). A expressão
-    // `urls[index] ?? pathOriginal` deve cair no `pathOriginal =
-    // thumbPath ?? url`, que para thumbPath truthy é o próprio
-    // thumbPath. Com o mutante `&&`, `pathOriginal` vira o `url`
-    // (string diferente) — distinguível asserindo o thumbPath exato.
-    const createSignedUrl = vi.fn().mockRejectedValue(new Error("rede off"));
-    mockedFrom.mockReturnValue({ createSignedUrl } as never);
+  it("tolerância a falhas: quando getPublicUrl rejeita, urls[index] fica undefined (thumb) sem quebrar a galeria (issue #13)", async () => {
+    // Antes da issue #13: Promise.all rejeitava e a galeria inteira
+    // ficava sem thumbs renderizados. Depois: Promise.allSettled + a
+    // foto problemática fica com `urls[index] === undefined` e o
+    // `<img>` cai no placeholder (Image icon). As outras fotos
+    // renderizam normalmente.
+    const getPublicUrl = vi.fn().mockImplementation(() => {
+      throw new Error("rede off");
+    });
+    mockedFrom.mockReturnValue({ getPublicUrl } as never);
 
     const fotos: Foto[] = [
       buildFoto({
@@ -255,21 +278,26 @@ describe("GaleriaFotosMoto", () => {
 
     render(<GaleriaFotosMoto fotos={fotos} />);
 
-    // Espera o useEffect rodar e rejeitar — `urls[0]` fica undefined
-    // e a prop do modal cai em `pathOriginal`.
+    // Espera o useEffect tentar resolver
     await waitFor(() => {
-      expect(createSignedUrl).toHaveBeenCalledTimes(1);
+      expect(getPublicUrl).toHaveBeenCalledTimes(1);
     });
 
+    // Modal continua recebendo a Foto[] intacta — é a galeria que
+    // decide se o thumb renderiza (via `urls[index]`). Quando cai
+    // o reject, a galeria renderiza o placeholder.
     expect(modalSpy).toHaveBeenCalled();
     const props = modalSpy.mock.calls.at(-1)?.[0] as {
-      fotos: string[];
+      fotos: Foto[];
     };
     expect(props).toBeDefined();
-    // Original (`??`): pathOriginal = "user/.../thumb1.jpg".
-    // Mutante (`&&`): pathOriginal = "user/.../legado.jpg".
-    expect(props.fotos[0]).toBe("user/entrada/moto/thumb1.jpg");
-    expect(props.fotos[0]).not.toBe("user/entrada/moto/legado.jpg");
+    expect(props.fotos[0]).toEqual(
+      expect.objectContaining({
+        id: "1",
+        thumbPath: "user/entrada/moto/thumb1.jpg",
+        url: "user/entrada/moto/legado.jpg",
+      })
+    );
   });
 
   it("usa o id (não o index) como key do botão — fotos com id duplicado disparam warning do React", () => {
@@ -301,5 +329,55 @@ describe("GaleriaFotosMoto", () => {
     expect(mensagens).toMatch(/same key|duplicate key/i);
 
     errorSpy.mockRestore();
+  });
+});
+
+describe("GaleriaFotosMoto — ciclo 4 (atributos de performance em <img>)", () => {
+  /**
+   * Ciclo 4 (issue #13): reduzir egress via lazy loading nativo. Os
+   * atributos `loading="lazy"` + `decoding="async"` adiam requests e
+   * decodificação para thumbs fora da viewport; `fetchpriority="high"`
+   * marca apenas o primeiro thumb (acima da fold).
+   *
+   * RED: hoje só `loading="lazy"` está setado — `decoding="async"` e
+   * `fetchpriority="high"` (no primeiro thumb) ainda faltam.
+   */
+  it("todas as <img> têm loading=lazy e decoding=async", async () => {
+    buildBucket();
+    const fotos: Foto[] = [
+      buildFoto({ id: "1", url: "u/m/1.jpg", thumbPath: "u/m/t1.jpg" }),
+      buildFoto({ id: "2", url: "u/m/2.jpg", thumbPath: "u/m/t2.jpg" }),
+      buildFoto({ id: "3", url: "u/m/3.jpg", thumbPath: "u/m/t3.jpg" }),
+    ];
+    render(<GaleriaFotosMoto fotos={fotos} />);
+
+    await waitFor(() => {
+      expect(screen.getAllByRole("img")).toHaveLength(3);
+    });
+
+    const imgs = screen.getAllByRole("img");
+    imgs.forEach(img => {
+      expect(img).toHaveAttribute("loading", "lazy");
+      expect(img).toHaveAttribute("decoding", "async");
+    });
+  });
+
+  it("apenas o primeiro <img> recebe fetchpriority=high", async () => {
+    buildBucket();
+    const fotos: Foto[] = [
+      buildFoto({ id: "1", url: "u/m/1.jpg", thumbPath: "u/m/t1.jpg" }),
+      buildFoto({ id: "2", url: "u/m/2.jpg", thumbPath: "u/m/t2.jpg" }),
+      buildFoto({ id: "3", url: "u/m/3.jpg", thumbPath: "u/m/t3.jpg" }),
+    ];
+    render(<GaleriaFotosMoto fotos={fotos} />);
+
+    await waitFor(() => {
+      expect(screen.getAllByRole("img")).toHaveLength(3);
+    });
+
+    const imgs = screen.getAllByRole("img");
+    expect(imgs[0]).toHaveAttribute("fetchpriority", "high");
+    expect(imgs[1]).not.toHaveAttribute("fetchpriority");
+    expect(imgs[2]).not.toHaveAttribute("fetchpriority");
   });
 });

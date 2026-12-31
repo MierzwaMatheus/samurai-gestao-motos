@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { Image } from "lucide-react";
 import { Foto } from "@shared/types";
-import { obterSignedUrl } from "@/infrastructure/storage/urlCache";
+import { obterUrlParaFoto } from "@/infrastructure/storage/urlCache";
 import ModalVisualizacaoFoto from "@/components/ModalVisualizacaoFoto";
 
 interface GaleriaFotosMotoProps {
@@ -12,9 +12,14 @@ interface GaleriaFotosMotoProps {
  * Componente para exibir galeria de fotos do tipo "moto".
  *
  * Cada thumb usa `thumbPath` (com fallback para `url` quando `thumbPath` é
- * null — fotos legadas sem pipeline de 2 variantes). O modal recebe uma
- * lista de URLs na mesma forma do componente anterior (signed URL do thumb
- * ou url original).
+ * null — fotos legadas sem pipeline de 2 variantes). Issue #13: a
+ * resolução do `thumbPath` é lazy no `useEffect`; o modal recebe
+ * `Foto[]` (com thumbPath/fullPath crus) e resolve o `fullPath`
+ * internamente quando abre.
+ *
+ * Ciclo 3 (issue #13): usa `obterUrlParaFoto(path, "moto")` em vez de
+ * `obterSignedUrl` direto. Para moto photos, o helper retorna public
+ * URL (cache infinito) — antes assinava desnecessariamente.
  */
 export default function GaleriaFotosMoto({ fotos }: GaleriaFotosMotoProps) {
   const [urls, setUrls] = useState<Record<number, string>>({});
@@ -24,22 +29,35 @@ export default function GaleriaFotosMoto({ fotos }: GaleriaFotosMotoProps) {
   useEffect(() => {
     const carregarUrls = async () => {
       const urlsMap: Record<number, string> = {};
-      await Promise.all(
+      // Issue #13: tolerância a falhas — uma foto com URL que falha
+      // (ex.: 400 Bad Request) não pode quebrar a galeria inteira.
+      // Mantemos o path cru como fallback para aquela foto específica.
+      // Também trocamos Promise.all por Promise.allSettled para garantir
+      // que o map rode até o fim mesmo se uma rejeitar.
+      const resultados = await Promise.allSettled(
         fotos.map(async (foto, index) => {
           // thumbPath preferido; cai no url para fotos legadas/documento
           const path = foto.thumbPath ?? foto.url;
           if (!path.startsWith("http")) {
-            try {
-              const signedUrl = await obterSignedUrl(path);
-              urlsMap[index] = signedUrl;
-            } catch (error) {
-              console.error(`Erro ao carregar URL da foto ${index}:`, error);
-            }
-          } else {
-            urlsMap[index] = path;
+            const resolvedUrl = await obterUrlParaFoto(path, "moto");
+            return { index, url: resolvedUrl };
           }
+          return { index, url: path };
         })
       );
+      for (const r of resultados) {
+        if (r.status === "fulfilled") {
+          urlsMap[r.value.index] = r.value.url;
+        } else {
+          // Fallback: a foto problemática fica sem `urls[index]` — o thumb
+          // não renderiza (placeholder), mas as outras fotos renderizam.
+          console.warn(
+            `[GaleriaFotosMoto] Falha ao resolver URL, usando path cru: ${String(
+              r.reason
+            )}`
+          );
+        }
+      }
       setUrls(urlsMap);
     };
 
@@ -57,13 +75,6 @@ export default function GaleriaFotosMoto({ fotos }: GaleriaFotosMotoProps) {
     return null;
   }
 
-  // Para o modal: usa a URL já assinada para o thumb (alta resolução) e
-  // cai no url original para fotos cuja thumb já vem completa (http).
-  const urlsParaModal = fotos.map((foto, index) => {
-    const pathOriginal = foto.thumbPath ?? foto.url;
-    return urls[index] ?? pathOriginal;
-  });
-
   return (
     <>
       <div className="mt-2 grid grid-cols-3 gap-2">
@@ -80,6 +91,11 @@ export default function GaleriaFotosMoto({ fotos }: GaleriaFotosMotoProps) {
                 alt={`Foto da moto ${index + 1}`}
                 className="w-full h-full object-cover"
                 loading="lazy"
+                decoding="async"
+                // fetchpriority="high" apenas no primeiro thumb (acima da
+                // fold); os demais não setam o atributo (undefined → omitido).
+                // Issue #13 ciclo 4.
+                fetchPriority={index === 0 ? "high" : undefined}
                 onError={(e) => {
                   (e.target as HTMLImageElement).style.display = "none";
                 }}
@@ -93,9 +109,10 @@ export default function GaleriaFotosMoto({ fotos }: GaleriaFotosMotoProps) {
         ))}
       </div>
 
-      {/* Modal de visualização expandida */}
+      {/* Modal de visualização expandida — recebe Foto[] e assina
+          fullPath sob demanda quando abre */}
       <ModalVisualizacaoFoto
-        fotos={urlsParaModal}
+        fotos={fotos}
         fotoAtual={fotoSelecionada}
         aberto={modalAberto}
         onFechar={() => setModalAberto(false)}

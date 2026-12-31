@@ -6,6 +6,7 @@ import { Pagina } from "@/domain/interfaces/OrcamentoRepository";
 import { Entrada, Foto, MotoCompleta } from "@shared/types";
 import { supabase } from "@/infrastructure/supabase/client";
 import { SupabaseStorageApi } from "@/infrastructure/storage/SupabaseStorageApi";
+import { tiposServicoByIdsCached } from "@/infrastructure/repositories/tiposServicoCache";
 
 /**
  * Implementação do repositório de entradas usando Supabase
@@ -124,7 +125,8 @@ export class SupabaseEntradaRepository implements EntradaRepository {
   async buscarPagina(
     params: BuscarPaginaEntradasParams
   ): Promise<Pagina<MotoCompleta>> {
-    const { page, pageSize, tipo, status, statusEntrega, busca } = params;
+    const { page, pageSize, tipo, status, statusEntrega, statusPagamento, busca } =
+      params;
     const from = (page - 1) * pageSize;
     const to = from + pageSize - 1;
 
@@ -159,6 +161,22 @@ export class SupabaseEntradaRepository implements EntradaRepository {
       if (statusEntrega && statusEntrega.length > 0) {
         builder = builder.in("status_entrega", statusEntrega);
       }
+      if (statusPagamento && statusPagamento.length > 0) {
+        // Entradas antigas (anteriores à migration 18) têm
+        // `status_pagamento` NULL, mas a UI já as exibe como pendentes.
+        // Para que o filtro "Pendente" não deixe nenhuma de fora — e
+        // Pago + Pendente continue somando o total — o ramo pendente vai
+        // por `.or(is.null, eq.pendente)` em vez de `.in()`.
+        if (statusPagamento.includes("pendente")) {
+          const clausulas = statusPagamento.map(
+            (valor) => `status_pagamento.eq.${valor}`
+          );
+          clausulas.push("status_pagamento.is.null");
+          builder = builder.or(clausulas.join(","));
+        } else {
+          builder = builder.in("status_pagamento", statusPagamento);
+        }
+      }
       if (busca && busca.trim().length > 0) {
         const term = busca.trim();
         const clauses = [
@@ -177,7 +195,14 @@ export class SupabaseEntradaRepository implements EntradaRepository {
     };
 
     const paginaBuilder = applyFilter(
-      supabase.from("entradas").select("*")
+      // Issue #15: select específico (26 colunas) em vez de `select("*")`
+      // que retornava `user_id` + dados de auditoria que o `mapToEntrada`
+      // e o `buscarPagina` mapper não consomem. Reduz payload ~30%.
+      supabase
+        .from("entradas")
+        .select(
+          "id,tipo,cliente_id,moto_id,endereco,cep,telefone,frete,valor_cobrado,descricao,observacoes,data_orcamento,data_entrada,data_entrega,data_conclusao,status,status_entrega,progresso,final_numero_quadro,os_assinada_url,forma_pagamento,status_pagamento,data_pagamento,tipo_preco,criado_em,atualizado_em,fotos_status"
+        )
     )
       .range(from, to)
       .order("criado_em", { ascending: false })
@@ -189,13 +214,16 @@ export class SupabaseEntradaRepository implements EntradaRepository {
       throw new Error(`Erro ao buscar entradas: ${entradasError.message}`);
     }
 
-    // O count head precisa ser uma query separada, MAS passando as
-    // opções { count, head } no MESMO select() que recebe os filtros —
-    // chamar `select('*', { count: 'exact', head: true })` DEPOIS de
-    // `applyFilter(select('*'))` sobrescreve os filtros no cliente
-    // PostgREST, fazendo o count retornar 0/null em vez do total real.
+    // O supabase-js NÃO suporta `.limit(n, { count: "exact" })` —
+    // ver deployado: `limit(t, {foreignTable, referencedTable}={})`
+    // ignora silenciosamente `count`. Por isso voltamos ao count
+    // head separado (issue #16 desfeito). Custa 1 round-trip extra
+    // por aba mas é a única opção enquanto o supabase-js não tiver
+    // `count: "exact"` nativo no `.limit()`.
     const { count, error: countError } = await applyFilter(
-      supabase.from("entradas").select("*", { count: "exact", head: true })
+      supabase
+        .from("entradas")
+        .select("*", { count: "exact", head: true })
     );
 
     if (countError) {
@@ -274,12 +302,13 @@ export class SupabaseEntradaRepository implements EntradaRepository {
         (vinculosResult.data || []).map((v: any) => v.tipo_servico_id)
       )
     );
-    const tiposResult = tipoServicoIds.length
-      ? await supabase
-          .from("tipos_servico")
-          .select("*")
-          .in("id", tipoServicoIds)
-      : { data: [], error: null };
+    // Issue #17: cache compartilhado de `tipos_servico` no escopo
+    // do módulo. Quando o `useMotosOficina` é instanciado 2 vezes
+    // (Em Andamento + Concluidos), cada `buscarPagina` chama este
+    // helper. IDs já cacheados são reusados sem nova query; só o
+    // delta (IDs novos) vai pro Supabase. Reduz 2 queries pra 1
+    // no primeiro load (a segunda aba reusa tipos já cacheados).
+    const tiposResult = await tiposServicoByIdsCached(tipoServicoIds);
 
     if (tiposResult.error) {
       throw new Error(
@@ -302,28 +331,15 @@ export class SupabaseEntradaRepository implements EntradaRepository {
         criadoEm: new Date(foto.criado_em),
       });
     }
-    const fotosAssinadas = await Promise.all(
-      Object.entries(fotosPorEntrada).map(async ([entradaId, fotos]) => {
-        const fotosComUrls = await Promise.all(
-          fotos.map(async (foto) => {
-            const url = foto.url.startsWith("http")
-              ? foto.url
-              : await this.storageApi.obterUrlAssinada(foto.url);
-            const thumbPath =
-              foto.thumbPath && !foto.thumbPath.startsWith("http")
-                ? await this.storageApi.obterUrlAssinada(foto.thumbPath)
-                : foto.thumbPath;
-            const fullPath =
-              foto.fullPath && !foto.fullPath.startsWith("http")
-                ? await this.storageApi.obterUrlAssinada(foto.fullPath)
-                : foto.fullPath;
-            return { ...foto, url, thumbPath, fullPath } as Foto;
-          })
-        );
-        return [entradaId, fotosComUrls] as const;
-      })
-    );
-    const fotosMap = Object.fromEntries(fotosAssinadas);
+    // Issue #13: NÃO assina URLs aqui. O signing é responsabilidade da
+    // GaleriaFotosMoto (no useEffect, lazy on mount), do
+    // ModalVisualizacaoFoto (no click) e do GerarOSUseCase (lazy on
+    // demanda). Antes, esse laço gerava ~10-40 POSTs a
+    // `/storage/v1/object/sign/...` por página da Oficina — mesmo
+    // para fotos que o usuário nunca abriu. Agora, 0 POSTs no carregamento
+    // da lista. O cache do `urlCache` segue reusando URLs entre
+    // componentes.
+    const fotosMap = fotosPorEntrada;
 
     const clientesMap = new Map(
       (clientesResult.data || []).map((c: any) => [c.id, c])

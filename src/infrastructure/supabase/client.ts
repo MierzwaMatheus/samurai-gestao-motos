@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { obterTokenSupabase } from '@/infrastructure/auth/sessaoSupabase';
 
 /**
  * Cliente Supabase para autenticação e acesso ao banco de dados
@@ -14,10 +15,7 @@ if (!supabaseUrl || !supabaseAnonKey) {
 }
 
 export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
-  auth: {
-    persistSession: true,
-    autoRefreshToken: true,
-    detectSessionInUrl: true,
-  },
+  // O login é do GateKey; `supabase.auth` não é usado (ver sessaoSupabase.ts).
+  accessToken: obterTokenSupabase,
 });
 

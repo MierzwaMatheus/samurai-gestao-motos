@@ -5,8 +5,7 @@ import { Button } from "./ui/button";
 import { useLocation } from "wouter";
 import { StorageManager } from "./StorageManager";
 import { SupabaseStorageApi } from "@/infrastructure/storage/SupabaseStorageApi";
-import { useStorageInfo } from "@/hooks/useStorageInfo";
-import { useEffect } from "react";
+import { useStorageInfoContext } from "@/contexts/StorageInfoContext";
 
 interface HeaderProps {
   title: string;
@@ -15,22 +14,11 @@ interface HeaderProps {
 const storageApi = new SupabaseStorageApi();
 
 function StorageBar() {
-  const { info, loading, carregarInfo } = useStorageInfo(storageApi);
-  const { user, loading: authLoading } = useAuth();
-
-  useEffect(() => {
-    // Só chama a edge function quando o usuário está autenticado. Sem
-    // essa guarda, o useEffect de mount dispara `carregarInfo()`
-    // ANTES do `AuthContext` terminar `getSession()` (sessão sendo
-    // restaurada do localStorage) — o `supabase.functions.invoke`
-    // sai sem Authorization header e a função `consultar-uso-storage`
-    // retorna 401 (gera erro no console e no StorageManager).
-    if (authLoading || !user) return;
-
-    carregarInfo();
-    const interval = setInterval(carregarInfo, 30000);
-    return () => clearInterval(interval);
-  }, [carregarInfo, user, authLoading]);
+  // Issue #14b: consome do Context singleton (criado pelo Provider no
+  // App). Garante 1 chamada real por sessão de 5min, independente
+  // de quantos componentes (StorageBar + StorageManager + futuras)
+  // consumirem o estado.
+  const { info, loading: _loading } = useStorageInfoContext();
 
   return (
     <StorageManager storageApi={storageApi}>
